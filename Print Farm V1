@@ -1,0 +1,459 @@
+import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+
+// --- Helper Components ---
+
+// A distinct color for each task to make the schedule visually clear
+const taskColors = [
+  'bg-sky-500', 'bg-emerald-500', 'bg-amber-500', 'bg-indigo-500',
+  'bg-rose-500', 'bg-cyan-500', 'bg-fuchsia-500', 'bg-lime-500',
+  'bg-sky-600', 'bg-emerald-600', 'bg-amber-600', 'bg-indigo-600',
+];
+
+const getTaskColor = (taskId) => {
+  return taskColors[taskId % taskColors.length];
+};
+
+// Component for each draggable print task
+const TaskCard = ({ task }) => {
+  const handleDragStart = (e) => {
+    // Add a 'source' to identify drags from the task list
+    const payload = { ...task, source: 'taskList' };
+    e.dataTransfer.setData('application/json', JSON.stringify(payload));
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  return (
+    <div
+      draggable
+      onDragStart={handleDragStart}
+      className={`p-3 mb-3 rounded-lg shadow-md cursor-grab active:cursor-grabbing text-white transition-transform duration-200 hover:scale-105 ${getTaskColor(task.id)}`}
+    >
+      <p className="font-bold">{task.name}</p>
+      <p className="text-sm">{task.duration} hour{task.duration > 1 ? 's' : ''}</p>
+    </div>
+  );
+};
+
+// Component for a single hour slot in a printer's schedule
+const TimeSlot = ({ printerId, hour, scheduledTask, onDrop, onDragOver, onRemoveTask, onCalendarDragStart, onUpdateTaskName }) => {
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [isHovering, setIsHovering] = useState(false);
+
+  const handleDrop = (e) => {
+    onDrop(e, printerId, hour);
+    setIsDragOver(false);
+  };
+  
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    onDragOver(printerId, hour);
+  };
+
+  const handleDragEnter = () => setIsDragOver(true);
+  const handleDragLeave = () => setIsDragOver(false);
+
+  const handleClick = () => {
+    // Only the first segment (the one with the name) is editable on click
+    if (scheduledTask.isStart && !isEditing) {
+      setIsEditing(true);
+    }
+  };
+
+  const handleNameChange = (newName) => {
+    if (newName.trim() !== scheduledTask.taskName) {
+        onUpdateTaskName(printerId, hour, newName.trim());
+    }
+    setIsEditing(false);
+  };
+
+
+  const baseClasses = "border-r border-slate-200 flex-1 h-16 transition-colors duration-200";
+  
+  if (scheduledTask) {
+    const color = getTaskColor(scheduledTask.taskId);
+    // The first block is draggable, and also clickable to edit.
+    const cursorClass = scheduledTask.isStart && !isEditing ? 'cursor-pointer' : 'cursor-default';
+    
+    return (
+      <div 
+        draggable={scheduledTask.isStart && !isEditing}
+        onDragStart={scheduledTask.isStart && !isEditing ? (e) => onCalendarDragStart(e, printerId, hour) : undefined}
+        onClick={handleClick}
+        onMouseEnter={() => setIsHovering(true)}
+        onMouseLeave={() => setIsHovering(false)}
+        className={`${baseClasses} ${color} text-white flex items-center justify-center p-1 relative ${cursorClass} hover:opacity-90 transition-opacity`}
+      >
+        {/* Delete button appears on hover over the last segment */}
+        {scheduledTask.isEnd && isHovering && !isEditing && (
+            <button
+                onClick={(e) => {
+                    e.stopPropagation(); // Prevent the edit click handler from firing
+                    onRemoveTask(printerId, hour);
+                }}
+                className="absolute top-1 right-1 z-10 w-5 h-5 bg-black bg-opacity-40 rounded-full flex items-center justify-center text-white text-xs font-bold hover:bg-red-500 transition-colors"
+                aria-label="Remove task"
+            >
+                &times;
+            </button>
+        )}
+
+        {scheduledTask.isStart && !isEditing && (
+          <div className="text-center text-xs font-semibold leading-tight">
+            <div>{scheduledTask.taskName}</div>
+            <div className="font-mono font-normal opacity-90 mt-1">${scheduledTask.cost.toFixed(2)}</div>
+          </div>
+        )}
+        {scheduledTask.isStart && isEditing && (
+            <input
+                type="text"
+                defaultValue={scheduledTask.taskName}
+                className="w-full h-full bg-transparent text-white text-center text-xs font-semibold border-0 focus:ring-1 focus:ring-white rounded-md"
+                onBlur={(e) => handleNameChange(e.target.value)}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleNameChange(e.target.value);
+                    if (e.key === 'Escape') setIsEditing(false);
+                }}
+                onClick={(e) => e.stopPropagation()} // Prevent click from bubbling to the parent div
+                autoFocus
+            />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onDrop={handleDrop}
+      onDragOver={handleDragOver}
+      onDragEnter={handleDragEnter}
+      onDragLeave={handleDragLeave}
+      className={`${baseClasses} ${isDragOver ? 'bg-green-300' : 'bg-slate-100 hover:bg-green-100'}`}
+    />
+  );
+};
+
+// Component for an entire printer's schedule row
+const PrinterSchedule = ({ printer, schedule, onDrop, onDragOver, onRemoveTask, onCalendarDragStart, onUpdateTaskName }) => {
+  const hours = Array.from({ length: 24 }, (_, i) => i); // 0-23 hours
+
+  return (
+    <div className="flex items-center mb-1 bg-white rounded-lg shadow-sm overflow-hidden">
+      <div className="w-32 px-4 py-2 font-bold text-slate-700 bg-slate-50 text-center border-r border-slate-200 h-16 flex items-center justify-center">
+        {printer.name}
+      </div>
+      <div className="flex flex-1">
+        {hours.map(hour => {
+          const slotId = `${printer.id}-${hour}`;
+          const scheduledTask = schedule[slotId];
+          return (
+            <TimeSlot
+              key={slotId}
+              printerId={printer.id}
+              hour={hour}
+              scheduledTask={scheduledTask}
+              onDrop={onDrop}
+              onDragOver={onDragOver}
+              onRemoveTask={onRemoveTask}
+              onCalendarDragStart={onCalendarDragStart}
+              onUpdateTaskName={onUpdateTaskName}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+// Main App Component
+export default function App() {
+  const HOURLY_RATE = 3.00;
+
+  // --- STATE MANAGEMENT ---
+  const [tasks, setTasks] = useState([
+    { id: 1, name: 'Lithophane Cube', duration: 5 },
+    { id: 2, name: 'Articulated Dragon', duration: 8 },
+    { id: 3, name: 'Benchy', duration: 2 },
+    { id: 4, name: 'Voronoi Vase', duration: 4 },
+    { id: 5, name: 'Phone Stand', duration: 3 },
+  ]);
+  
+  // Generate 17 printers programmatically
+  const printers = useMemo(() => 
+    Array.from({ length: 17 }, (_, i) => ({ id: i + 1, name: `Printer ${i + 1}` })), 
+  []);
+
+  const [schedule, setSchedule] = useState({});
+  const [nextTaskId, setNextTaskId] = useState(tasks.length + 1);
+  const [newTask, setNewTask] = useState({ name: '', duration: '' });
+  const [errorMessage, setErrorMessage] = useState('');
+
+  // --- TASK REMOVAL LOGIC ---
+  const handleRemoveTask = useCallback((printerId, clickedHour) => {
+    setSchedule(prevSchedule => {
+      const taskInfo = prevSchedule[`${printerId}-${clickedHour}`];
+      if (!taskInfo) {
+        return prevSchedule; // No task at the clicked spot
+      }
+      
+      const taskId = taskInfo.taskId;
+      const task = tasks.find(t => t.id === taskId);
+      
+      if (!task) {
+        return prevSchedule; // Task not found in the master list
+      }
+
+      // Find the start hour by scanning backwards from the clicked hour
+      let startHour = clickedHour;
+      while (startHour > 0 && prevSchedule[`${printerId}-${startHour - 1}`]?.taskId === taskId) {
+        startHour--;
+      }
+
+      const newSchedule = { ...prevSchedule };
+      // Remove all hours associated with this task instance
+      for (let i = 0; i < task.duration; i++) {
+        const hour = startHour + i;
+        // To be safe, only delete if the slot belongs to the identified task
+        if (newSchedule[`${printerId}-${hour}`]?.taskId === taskId) {
+           delete newSchedule[`${printerId}-${hour}`];
+        }
+      }
+
+      return newSchedule;
+    });
+  }, [tasks]);
+
+  // --- TASK NAME UPDATE LOGIC ---
+  const handleUpdateTaskName = useCallback((printerId, startHour, newName) => {
+    if (!newName) return;
+
+    setSchedule(prevSchedule => {
+      const taskInfo = prevSchedule[`${printerId}-${startHour}`];
+      if (!taskInfo) return prevSchedule;
+
+      const taskId = taskInfo.taskId;
+      // Find the original task to get its duration
+      const task = tasks.find(t => t.id === taskId);
+      if (!task) return prevSchedule;
+
+      const newSchedule = { ...prevSchedule };
+
+      // Update name for all segments of this specific task instance
+      for (let i = 0; i < task.duration; i++) {
+        const hour = startHour + i;
+        const slotId = `${printerId}-${hour}`;
+        if (newSchedule[slotId] && newSchedule[slotId].taskId === taskId) {
+          newSchedule[slotId] = { ...newSchedule[slotId], taskName: newName };
+        }
+      }
+      return newSchedule;
+    });
+  }, [tasks]);
+
+
+  // --- DRAG & DROP LOGIC ---
+
+  const handleCalendarDragStart = useCallback((e, printerId, startHour) => {
+    const taskInfo = schedule[`${printerId}-${startHour}`];
+    if (!taskInfo) return;
+
+    const task = tasks.find(t => t.id === taskInfo.taskId);
+    if (!task) return;
+
+    // Payload for moving an existing task
+    const payload = {
+      ...task,
+      source: 'calendar',
+      originalPrinterId: printerId,
+      originalStartHour: startHour,
+    };
+    e.dataTransfer.setData('application/json', JSON.stringify(payload));
+    e.dataTransfer.effectAllowed = 'move';
+  }, [schedule, tasks]);
+
+  const handleDrop = useCallback((e, newPrinterId, newStartHour) => {
+    e.preventDefault();
+    try {
+      const taskData = JSON.parse(e.dataTransfer.getData('application/json'));
+      const cost = taskData.duration * HOURLY_RATE;
+      
+      let scheduleAfterRemoval = { ...schedule };
+
+      // If moving a task, first remove it from its original position
+      if (taskData.source === 'calendar') {
+        const { originalPrinterId, originalStartHour, duration } = taskData;
+        for (let i = 0; i < duration; i++) {
+          const hour = originalStartHour + i;
+          delete scheduleAfterRemoval[`${originalPrinterId}-${hour}`];
+        }
+      }
+
+      // Check for scheduling conflicts at the new position
+      for (let i = 0; i < taskData.duration; i++) {
+        const hourToCheck = newStartHour + i;
+        if (hourToCheck >= 24) {
+          showError("Print job extends past midnight!");
+          return; // Revert schedule if drop is invalid
+        }
+        if (scheduleAfterRemoval[`${newPrinterId}-${hourToCheck}`]) {
+          showError("Time slot is already occupied!");
+          return; // Revert schedule if drop is invalid
+        }
+      }
+
+      // If no conflicts, update the schedule by adding the task to the new spot
+      setSchedule(prevSchedule => {
+        const newSchedule = { ...scheduleAfterRemoval };
+        for (let i = 0; i < taskData.duration; i++) {
+          const hour = newStartHour + i;
+          newSchedule[`${newPrinterId}-${hour}`] = {
+            taskId: taskData.id,
+            taskName: taskData.name,
+            isStart: i === 0,
+            isEnd: i === taskData.duration - 1, // Mark the last segment
+            cost: cost,
+          };
+        }
+        return newSchedule;
+      });
+    } catch (error) {
+      console.error("Failed to parse task data:", error);
+      showError("An unexpected error occurred.");
+    }
+  }, [schedule]);
+
+  const handleDragOver = useCallback((printerId, hour) => {
+    // This function is currently empty but necessary for onDrop to fire.
+    // It can be extended to provide feedback during drag-over.
+  }, []);
+
+  const showError = (message) => {
+    setErrorMessage(message);
+    setTimeout(() => setErrorMessage(''), 3000); // Hide error after 3 seconds
+  };
+  
+  const handleClearSchedule = () => {
+      setSchedule({});
+  };
+
+  const handleAddTask = (e) => {
+    e.preventDefault();
+    if (newTask.name.trim() && newTask.duration > 0) {
+        const newTaskObject = {
+            id: nextTaskId,
+            name: newTask.name.trim(),
+            duration: parseInt(newTask.duration, 10),
+        };
+        setTasks(prev => [...prev, newTaskObject]);
+        setNextTaskId(prev => prev + 1);
+        setNewTask({ name: '', duration: '' }); // Reset form
+    } else {
+        showError("Please enter a valid name and duration.");
+    }
+  };
+
+
+  // --- RENDER ---
+  return (
+    <div className="bg-slate-50 min-h-screen font-sans text-slate-800">
+      <div className="p-4 md:p-8">
+        
+        {/* Header */}
+        <header className="mb-8">
+            <h1 className="text-4xl font-bold text-slate-900 tracking-tight">3D Printer Fleet Scheduler</h1>
+            <p className="text-slate-500 mt-1">Drag tasks onto the schedule to assign print jobs.</p>
+        </header>
+
+        {/* Error Message */}
+        {errorMessage && (
+            <div className="bg-red-500 text-white p-3 rounded-lg text-center mb-4 shadow-lg transition-opacity duration-300">
+                {errorMessage}
+            </div>
+        )}
+
+        <div className="flex flex-col lg:flex-row gap-8">
+          {/* Left Panel: Tasks */}
+          <aside className="w-full lg:w-1/4 xl:w-1/5">
+            <div className="bg-white p-4 rounded-xl shadow-lg">
+                <div className="flex justify-between items-center mb-4">
+                    <h2 className="text-xl font-bold">Print Tasks</h2>
+                    <button onClick={handleClearSchedule} className="text-sm bg-red-500 text-white px-3 py-1 rounded-md hover:bg-red-600 transition-colors">
+                        Clear All
+                    </button>
+                </div>
+
+                <div className="max-h-96 overflow-y-auto pr-2 mb-4">
+                    {tasks.map(task => (
+                        <TaskCard key={task.id} task={task} />
+                    ))}
+                </div>
+
+                {/* Add New Task Form */}
+                <div className="pt-4 border-t">
+                    <h3 className="font-semibold mb-2">Add New Task</h3>
+                    <form onSubmit={handleAddTask}>
+                        <input
+                            type="text"
+                            placeholder="Task Name"
+                            value={newTask.name}
+                            onChange={(e) => setNewTask({...newTask, name: e.target.value})}
+                            className="w-full border p-2 rounded-md mb-2"
+                        />
+                        <input
+                            type="number"
+                            placeholder="Duration (hours)"
+                            min="1"
+                            value={newTask.duration}
+                            onChange={(e) => setNewTask({...newTask, duration: e.target.value})}
+                            className="w-full border p-2 rounded-md mb-2"
+                        />
+                        <button type="submit" className="w-full bg-blue-600 text-white p-2 rounded-md hover:bg-blue-700 transition-colors">
+                            Add Task
+                        </button>
+                    </form>
+                </div>
+            </div>
+          </aside>
+
+          {/* Right Panel: Schedule */}
+          <main className="flex-1 overflow-x-auto">
+            <div className="min-w-[1200px]">
+              {/* Timeline Header */}
+              <div className="flex sticky top-0 bg-slate-50 z-10 py-2">
+                <div className="w-32"></div>
+                <div className="flex flex-1 text-center text-xs font-mono text-slate-500">
+                  {Array.from({ length: 24 }, (_, i) => (
+                    <div key={i} className="flex-1">{`${i.toString().padStart(2, '0')}:00`}</div>
+                  ))}
+                </div>
+              </div>
+              
+              {/* Printer Rows */}
+              <div className="space-y-1">
+                 {printers.map(printer => (
+                    <PrinterSchedule
+                      key={printer.id}
+                      printer={printer}
+                      schedule={schedule}
+                      onDrop={handleDrop}
+                      onDragOver={handleDragOver}
+                      onRemoveTask={handleRemoveTask}
+                      onCalendarDragStart={handleCalendarDragStart}
+                      onUpdateTaskName={handleUpdateTaskName}
+                    />
+                  ))}
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+
+
+
+
+
